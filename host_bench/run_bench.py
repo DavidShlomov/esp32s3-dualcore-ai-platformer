@@ -3,10 +3,11 @@ import argparse
 import sys
 from concurrent.futures import ThreadPoolExecutor
 import os
+BENCH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench")
 
 
 def run_seed(seed):
-    cmd = ["./bench", str(seed)]
+    cmd = [BENCH, str(seed)]
     result = subprocess.run(cmd, text=True, capture_output=True)
     result_lines = result.stdout.splitlines()
 
