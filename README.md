@@ -1,37 +1,62 @@
 # GameEngine: Genetic Algorithm Platformer on ESP32-S3
 
-A 2D obstacle-jumping game written in C for the ESP32-S3, with a hand-written SPI/DMA display driver and a genetic algorithm that trains an agent to clear a randomly generated level. Training runs headlessly on the chip itself, then the evolved agent plays the level live on a physical LCD.
+A 2D obstacle-jumping game written in C for the ESP32-S3, with a hand-written SPI/DMA display driver and a genetic algorithm that trains agents to clear randomly generated levels. Training runs headlessly on the chip itself, then the evolved agents play their levels live on a physical LCD.
+
+The same training code also builds and runs on a Linux PC through a small host benchmark, which makes it possible to test the algorithm over hundreds of seeded runs and measure it with real numbers.
 
 No Arduino libraries and no ML frameworks. Just ESP-IDF, FreeRTOS, and C.
 
 ## What it does
 
-1. **Generates a random obstacle course.** Obstacle heights are random, with guaranteed empty tiles at the start and end and a minimum gap between obstacles, so every boot produces a new level.
-2. **Evolves a population of 50 agents.** Each agent's DNA is one jump decision per map tile (none, low, medium, high). Agents are simulated without rendering, using the same physics and collision code as the live game.
-3. **Selects, crosses over, and mutates.** The top half of the population is kept each generation. The bottom half is rebuilt with two-point crossover and mutation. The mutation rate rises automatically when progress stalls.
-4. **Plays back the best agent live** on an ILI9341 TFT over SPI with DMA and double-buffered frames.
+1. **Generates random obstacle courses.** Obstacle heights are random (40 to 129 pixels), with guaranteed empty tiles at the start and end and at least three empty tiles between obstacles.
+2. **Evolves a population of 50 agents per map.** Each agent's DNA is one jump decision per map tile (none, low, medium, high). Agents are simulated without rendering, using the same physics and collision code as the live game.
+3. **Selects, crosses over, and mutates.** The top half of the population is kept each generation. The bottom half is rebuilt with two-point crossover from elite parents, followed by mutation. Training stops when the best agent reaches the target fitness or after 2500 generations.
+4. **Trains ten champions, then plays them back.** At boot the chip trains one champion on each of ten different maps. Each champion stores the map it was trained on. The display then plays the champions one after another on an ILI9341 TFT over SPI with DMA and double-buffered frames, with an end screen between runs.
 
 ## Technical highlights
 
 - **Hand-written display driver.** SPI bus setup, panel bring-up, and frame transfer are done directly against ESP-IDF's LCD APIs. A binary semaphore, given from the DMA completion ISR, makes sure the CPU never writes into a buffer the display is still reading.
 - **No shared globals between modules.** The ISR receives the semaphore through the driver's `user_ctx` pointer, and loop state such as `camera_x` is passed by pointer. Each module only touches what it is handed.
 - **One code path for training and playback.** Jump physics, collision, and fitness live in `game.c` and are used by both the headless simulator and the live loop, so the agent trains on the real game rather than an approximation.
-- **Fitness shaped by the physics.** An agent earns +100 for clearing an obstacle, loses 1 point per tick spent in the air (which favors the lowest jump that works), and gets a one-time +1000 for finishing the map. The three jump strengths were chosen from the jump-arc math: a jump has to stay above an obstacle for its whole width, not just reach its height once.
+- **Fitness shaped by the physics.** An agent earns +100 for each obstacle it clears, loses 1 point per tick spent in the air (which favors the lowest jump that works), and gets a one-time +1000 for reaching the end of the map.
+- **Adaptive mutation.** Every 100 generations the trainer checks whether the best distance has improved. After three checks with no progress it raises the mutation rate by 2 percentage points, up to 10%, and resets it to 1% once progress resumes.
 - **Training cost cut in half.** Elite agents keep their DNA between generations, and simulation is deterministic, so only the rebuilt half of the population is re-simulated each generation.
 - **Real embedded constraints.** Frame buffers live in PSRAM (`heap_caps_malloc` with `MALLOC_CAP_SPIRAM`). The RNG is a small xorshift32 generator that seeds itself from the hardware RNG on first use.
-- **Debugged on hardware.** Running thousands of generations in one task tripped the FreeRTOS task watchdog. The fix was a short yield each generation, not disabling the watchdog.
+- **Debugged on hardware.** Running thousands of generations in one task tripped the FreeRTOS task watchdog. The fix was a short yield (`vTaskDelay(1)`) every 50 generations, not disabling the watchdog.
+
+## Host benchmark
+
+`host_bench/` compiles the real `game.c`, `genetic_algorithm.c`, and `prng.c` with `gcc` on Linux. Small stub headers stand in for the ESP-IDF and FreeRTOS APIs, and the RNG seed comes from the command line, so every run is reproducible. Each run trains one agent and prints a single `RESULT` line (seed, fitness, distance, whether the champion died, generations, training time, and more).
+
+`host_bench/run_bench.py` runs many seeds and prints a summary. Each seed runs as a separate process, so runs can go in parallel without sharing memory.
+
+```
+make -C host_bench
+python3 host_bench/run_bench.py [-s N] [-j M]
+```
+
+Defaults: 20 seeds, and one parallel job per logical CPU.
+
+### What it found
+
+- **A real bug.** In some runs the champion did not hold the map it was trained on. The map was copied before the final sort, which could move a new best agent to index 0 without its map. The benchmark showed it in 2 of 20 seeds before the fix and 0 of 20 after.
+- **Parallel runs.** 40 seeds take 35.7 s with one job and 10.8 s with eight jobs on a 4-core, 8-thread laptop, with an identical summary. The identical summary confirms that seeded runs are deterministic.
+- **Where training fails.** Over 100 seeds, the champion dies in 27% of maps. Every failure happens on a map whose tallest obstacle is 125 to 129 pixels high. Maps with such an obstacle fail about 47% of the time (27 of 58), and maps without one never fail (0 of 42). Reducing this failure rate is the current work.
 
 ## Project layout
 
 | File | Responsibility |
 |---|---|
-| `main.c` | `app_main`: setup, training, then the live render loop |
-| `configs.h` | Shared constants (screen, colors, physics, population sizes) and the jump enum |
-| `game.c/.h` | Map generation, collision, jump physics, fitness (safe to call without a display) |
-| `genetic_algorithm.c/.h` | `Agent` type, population handling, selection, crossover, mutation |
-| `render.c/.h` | Drawing, frame buffers, the DMA completion callback, game-over screen |
-| `lcd_setup.c/.h` | SPI bus, LCD IO layer, and ILI9341 panel initialization |
-| `prng.c/.h` | xorshift32 random number generator behind a single `get_random_num()` |
+| `main/main.c` | `app_main`: setup, training ten champions, then the live render loop |
+| `main/configs.h` | Shared constants (screen, colors, physics, population sizes) and the jump enum |
+| `main/game.c/.h` | Map generation, collision, jump physics, fitness (safe to call without a display) |
+| `main/genetic_algorithm.c/.h` | `Agent` type, population handling, selection, crossover, mutation |
+| `main/render.c/.h` | Drawing, frame buffers, the DMA completion callback, game-over screen |
+| `main/lcd_setup.c/.h` | SPI bus, LCD IO layer, and ILI9341 panel initialization |
+| `main/prng.c/.h` | xorshift32 random number generator behind a single `get_random_num()` |
+| `host_bench/bench_main.c` | Host benchmark: trains one agent for a given seed and prints a `RESULT` line |
+| `host_bench/stubs/` | Stand-ins for the ESP-IDF and FreeRTOS headers the training code needs |
+| `host_bench/run_bench.py` | Runs many seeds in parallel and summarizes the results |
 
 ## Hardware
 
@@ -51,19 +76,20 @@ SPI clock is 40 MHz.
 
 ## Build and run
 
+On the board:
+
 ```
 idf.py build flash monitor
 ```
 
-The serial monitor prints best fitness and distance every 100 generations during training. When training finishes, the display shows the best agent running the level.
+The serial monitor prints best fitness and distance every 100 generations during training. When all ten champions are trained, the display plays them one after another.
 
 ## Roadmap
 
-- [ ] Run training on the second core while the first core renders, so a new map can train during playback (training is currently about 50 seconds and blocks before playback starts).
-- [ ] Champion storage: a fixed-size ring buffer of the best agents, each paired with the map it solved.
+- [ ] Lower the training failure rate on maps with very tall obstacles (in progress).
+- [ ] Split the work across both cores of the ESP32-S3, with before and after measurements, so training no longer blocks playback.
 - [ ] Diversity mechanisms such as random immigrants, to reduce premature convergence on harder maps.
-- [ ] Bounds checking in obstacle drawing for the vertical axis.
 
 ## What I would do differently
 
-The population size, mutation rates, and generation cap were tuned by hand against training time on the real hardware. A better approach is to log convergence over many seeded runs and tune from that data. I would also write a small deterministic test (fixed seed, fixed expected fitness) before refactoring, so a change in behavior shows up immediately instead of being checked by eye.
+The population size, mutation rates, and generation cap were first tuned by hand against training time on the real hardware. The host benchmark now makes it possible to tune them from data over many seeded runs instead, and it already caught a bug that checking by eye had missed. I would build that kind of measurement tool earlier, before tuning anything.
