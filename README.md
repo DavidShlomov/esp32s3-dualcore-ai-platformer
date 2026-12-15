@@ -8,7 +8,7 @@ No Arduino libraries and no ML frameworks. Just ESP-IDF, FreeRTOS, and C.
 
 ## What it does
 
-1. **Generates random obstacle courses.** Obstacle heights are random (40 to 129 pixels), with guaranteed empty tiles at the start and end and at least three empty tiles between obstacles.
+1. **Generates random obstacle courses.** Obstacle heights are random (40 to 124 pixels), with guaranteed empty tiles at the start and end and at least three empty tiles between obstacles.
 2. **Evolves a population of 50 agents per map.** Each agent's DNA is one jump decision per map tile (none, low, medium, high). Agents are simulated without rendering, using the same physics and collision code as the live game.
 3. **Selects, crosses over, and mutates.** The top half of the population is kept each generation. The bottom half is rebuilt with two-point crossover from elite parents, followed by mutation. Training stops when the best agent reaches the target fitness or after 2500 generations.
 4. **Trains ten champions, then plays them back.** At boot the chip trains one champion on each of ten different maps. Each champion stores the map it was trained on. The display then plays the champions one after another on an ILI9341 TFT over SPI with DMA and double-buffered frames, with an end screen between runs.
@@ -41,7 +41,7 @@ Defaults: 20 seeds, and one parallel job per logical CPU.
 
 - **A real bug.** In some runs the champion did not hold the map it was trained on. The map was copied before the final sort, which could move a new best agent to index 0 without its map. The benchmark showed it in 2 of 20 seeds before the fix and 0 of 20 after.
 - **Parallel runs.** 40 seeds take 35.7 s with one job and 10.8 s with eight jobs on a 4-core, 8-thread laptop, with an identical summary. The identical summary confirms that seeded runs are deterministic.
-- **Where training fails.** Over 100 seeds, the champion dies in 27% of maps. Every failure happens on a map whose tallest obstacle is 125 to 129 pixels high. Maps with such an obstacle fail about 47% of the time (27 of 58), and maps without one never fail (0 of 42). Reducing this failure rate is the current work.
+- **Where training failed.** Over 100 seeds, the champion died in 27% of maps. Every failure happened on a map whose tallest obstacle was 125 to 129 pixels high. Maps with such an obstacle failed about 47% of the time (27 of 58), and maps without one never failed (0 of 42). The agent decides whether to jump once per tile (30 pixels), but for a 129-pixel obstacle the window of valid jump points was only 16 pixels wide, so it could fall between two decision points. A stronger jump would widen the window, but the character would leave the top of the screen. Capping obstacle height at 124 fixed it: 0 of 100 seeds failed.
 
 ## Project layout
 
@@ -86,7 +86,6 @@ The serial monitor prints best fitness and distance every 100 generations during
 
 ## Roadmap
 
-- [ ] Lower the training failure rate on maps with very tall obstacles (in progress).
 - [ ] Split the work across both cores of the ESP32-S3, with before and after measurements, so training no longer blocks playback.
 - [ ] Diversity mechanisms such as random immigrants, to reduce premature convergence on harder maps.
 

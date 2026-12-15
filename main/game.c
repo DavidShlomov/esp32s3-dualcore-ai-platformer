@@ -10,7 +10,7 @@
 void build_map(uint8_t *map_array)
 {
     int min_obstacle_size = 40;
-    int obstacle_size_range = 90;
+    int obstacle_size_range = 85;
     int tiles_between_obstacles = 3;
 
     //resetting the array values from last map.
